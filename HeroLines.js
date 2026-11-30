@@ -3,6 +3,8 @@
 // Status line under the popup title (2.13.0). `s` is the daemon's state
 // file, `hour` the local hour. One line = a fixed special state; more =
 // they cycle. Only facts the user cares about, never filter internals.
+// 2.17.0: live lux sits in the SCREEN section header next to the level
+// ("NOW 68% · 270 LX"), so it is no longer repeated in the tagline.
 
 function luxLabel(s) {
   var l = s.luxNow !== undefined && s.luxNow !== null ? s.luxNow : s.lux
@@ -18,6 +20,27 @@ function running(s, nowSec) {
   return s.ts === undefined || s.ts === null || nowSec === undefined || nowSec - s.ts <= 30
 }
 
+// 2.17.0: show the live reading while the service is running. Hide it only
+// when the service is down, turned off or the lid is closed, or when there
+// has never been a sample (first start). A restart keeps the last lux in
+// the state file, so the header does not blink out waiting for a sample.
+function showLux(s, nowSec) {
+  if (!running(s, nowSec)) return false
+  if (!s.enabled || s.mode === "off" || s.mode === "lid closed") return false
+  var l = s.luxNow !== undefined && s.luxNow !== null ? s.luxNow : s.lux
+  return l !== undefined && l !== null
+}
+
+// SCREEN header label: "NOW 68%" or "NOW 68% · 270 LX".
+function screenNow(s, nowSec) {
+  if (s.screen === undefined || s.screen === null) return ""
+  var now = "NOW " + s.screen + "%"
+  if (!showLux(s, nowSec)) return now
+  var lux = luxLabel(s)
+  if (!lux) return now
+  return now + " · " + lux.toUpperCase()
+}
+
 function lines(s, hour, nowSec) {
   var m = s.mode || ""
   if (!running(s, nowSec)) return ["Service not running"]
@@ -27,7 +50,6 @@ function lines(s, hour, nowSec) {
   // yet) show plain facts that stay true while held, no explanation.
   if (m !== "auto") {
     var held = []
-    if (luxLabel(s)) held.push("Room at " + luxLabel(s))
     if (s.screen !== undefined && s.screen !== null) held.push("Screen at " + s.screen + "%")
     return held.length ? held : ["Reading the room"]
   }
@@ -41,7 +63,7 @@ function lines(s, hour, nowSec) {
     return ["Locked at " + s.max + "% · sensor on a break"]
   }
   var lux = s.luxNow !== undefined && s.luxNow !== null ? s.luxNow : s.lux
-  var out = ["Following the light" + (luxLabel(s) ? " · " + luxLabel(s) : "")]
+  var out = ["Following the light"]
   if (s.offset > 0 && s.target >= 100) out.push("Your keys maxed it out")
   else if (s.offset < 0 && s.target <= 1) out.push("Your keys dimmed it all the way")
   else if (s.offset) out.push("Your " + (s.offset > 0 ? "+" : "") + s.offset + "% held")

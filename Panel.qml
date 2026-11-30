@@ -37,6 +37,12 @@ Panel {
   readonly property color dim: Qt.darker(foreground, 1.4)
   readonly property string fontFamily: Style.font.menuFamily
   readonly property bool hasKeyboard: st.kbdMax !== undefined && st.kbdMax > 0
+  // 2.17.0: version comes from manifest.json, the same file the daemon reads.
+  property string pluginVersion: "0.0.0"
+  readonly property bool luxVisible: HeroLines.showLux(st, nowMs / 1000)
+  readonly property string luxText: HeroLines.luxLabel(st)
+  property bool topRowHovered: false
+  property bool versionShown: false
 
   function merged(s) {
     var out = {}
@@ -106,7 +112,12 @@ Panel {
     ScriptAction { script: { root.clockHour = new Date().getHours(); root.phraseIndex = (root.phraseIndex + 1) % Math.max(1, root.heroLines.length) } }
     PropertyAnimation { target: hero; property: "metaOpacity"; to: 1.0; duration: Style.duration(260); easing.type: Easing.InQuad }
   }
-  onRotatingPhrasesChanged: if (!rotatingPhrases) { phraseSwap.stop(); phraseIndex = 0; hero.metaOpacity = 1.0 }
+  onRotatingPhrasesChanged: if (!rotatingPhrases) { phraseSwap.stop(); phraseIndex = 0; if (hero) hero.metaOpacity = 1.0 }
+  onTopRowHoveredChanged: {
+    if (topRowHovered) { versionHideTimer.stop(); versionShown = true }
+    else versionHideTimer.restart()
+  }
+  Timer { id: versionHideTimer; interval: 120; onTriggered: root.versionShown = false }
 
   FileView {
     id: stateView
@@ -143,6 +154,22 @@ Panel {
   }
   onOpenedChanged: if (opened) { clockHour = new Date().getHours(); refreshOnOpen() }
   Component.onCompleted: if (stateMissing) statusProc.running = true
+  FileView {
+    id: manifestView
+    // Qt.resolvedUrl is file:///path; FileView wants a filesystem path.
+    path: {
+      var u = String(Qt.resolvedUrl("manifest.json"))
+      return u.indexOf("file://") === 0 ? u.slice(7) : u
+    }
+    blockLoading: true
+    printErrors: false
+    onLoaded: {
+      try {
+        var m = JSON.parse(text())
+        if (m && m.version) root.pluginVersion = m.version
+      } catch (e) {}
+    }
+  }
 
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
@@ -182,39 +209,99 @@ Panel {
         anchors.fill: parent
         spacing: Style.space(14)
 
-        PanelHero {
-          id: hero
-          objectName: "abHero"
-          title: "Auto Brightness"
-          meta: root.heroMeta
-          foreground: root.foreground
-          fontFamily: root.fontFamily
-          iconOpacity: root.st.enabled ? 1.0 : 0.5
-          iconComponent: Component {
-            Text {
-              objectName: "abHeroIcon"
-              textFormat: Text.PlainText
-              text: "󰃡"
-              color: root.foreground
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.display
-            }
-          }
-          trailingControl: Component {
-            ToggleSwitch {
-              id: powerSwitch
-              objectName: "abPower"
-              checked: !!root.st.enabled
-              foreground: root.foreground
-              onToggled: root.toggleEnabled()
+        Item {
+          id: heroWrap
+          objectName: "abHeroWrap"
+          width: parent.width
+          implicitHeight: hero.implicitHeight
 
-              PanelToolTip {
-                visible: powerSwitch.containsMouse
-                text: root.st.enabled ? "Turn auto brightness off" : "Turn auto brightness on"
-                fontFamily: root.fontFamily
+          HoverHandler {
+            onHoveredChanged: root.topRowHovered = hovered
+          }
+
+          // Invisible probes so the version lines up with PanelHero's title
+          // (icon + 14 px, then the heading).
+          Text {
+            id: titleProbe
+            visible: false
+            textFormat: Text.PlainText
+            text: "Auto Brightness"
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.title
+            font.bold: true
+          }
+          Text {
+            id: iconProbe
+            visible: false
+            textFormat: Text.PlainText
+            text: "󰃡"
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.display
+          }
+          Text {
+            id: metaProbe
+            visible: false
+            textFormat: Text.PlainText
+            text: "A"
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            font.bold: true
+            font.letterSpacing: 1.2
+          }
+
+          PanelHero {
+            id: hero
+            objectName: "abHero"
+            width: parent.width
+            title: "Auto Brightness"
+            meta: root.heroMeta
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            iconOpacity: root.st.enabled ? 1.0 : 0.5
+            iconComponent: Component {
+              Text {
+                objectName: "abHeroIcon"
+                textFormat: Text.PlainText
+                text: "󰃡"
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.display
+              }
+            }
+            trailingControl: Component {
+              ToggleSwitch {
+                id: powerSwitch
+                objectName: "abPower"
+                checked: !!root.st.enabled
+                foreground: root.foreground
+                onToggled: root.toggleEnabled()
+
+                PanelToolTip {
+                  visible: powerSwitch.containsMouse
+                  text: root.st.enabled ? "Turn auto brightness off" : "Turn auto brightness on"
+                  fontFamily: root.fontFamily
+                }
               }
             }
           }
+
+          // v2.17.0 next to the heading: colour-dimmed, fade in on top-row hover.
+          Text {
+            id: versionLabel
+            objectName: "abVersion"
+            textFormat: Text.PlainText
+            text: root.pluginVersion ? "v" + root.pluginVersion : ""
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+            opacity: root.versionShown ? 1 : 0
+            x: iconProbe.implicitWidth + Style.space(14) + titleProbe.implicitWidth + Style.space(8)
+            y: (hero.height - titleProbe.height - Style.space(2) - metaProbe.height) / 2 + (titleProbe.height - height) / 2
+            Behavior on opacity {
+              NumberAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+            }
+          }
+
         }
 
         PanelSeparator { objectName: "abRule1"; foreground: root.foreground }
@@ -237,16 +324,20 @@ Panel {
               anchors.left: parent.left
               anchors.verticalCenter: parent.verticalCenter
             }
+            // 2.17.0: one flush-right string, "NOW 68% · 270 LX" (or just
+            // "NOW 68%" when there is no reading). Tabular digits so the
+            // line only shifts when the digit count changes.
             Text {
               id: screenNow
               objectName: "abScreenNow"
               textFormat: Text.PlainText
-              visible: root.st.screen !== undefined
-              text: "NOW " + root.st.screen + "%"
+              visible: text !== ""
+              text: HeroLines.screenNow(root.st, root.nowMs / 1000)
               color: root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.bodySmall
               font.bold: true
+              font.features: ({ "tnum": 1 })
               anchors.right: parent.right
               anchors.verticalCenter: parent.verticalCenter
             }

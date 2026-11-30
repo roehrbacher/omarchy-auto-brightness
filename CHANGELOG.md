@@ -2,6 +2,15 @@
 
 Newest first. The version is `manifest.json` `version`; each commit subject starts with it.
 
+## 2.17.0
+
+The live lux sits next to the screen level, the version appears when you hover the header, and your brightness changes are logged once they settle.
+
+- **Live lux in the SCREEN header.** The right-hand label is one flush-right string, `NOW 68% · 270 LX` (live `luxNow`, one decimal under 10 lx, otherwise an integer), with tabular digits so same-length numbers do not wobble. The line may shift only when the digit count changes. When there is no reading (service not running, turned off, or the lid is closed) the lux is dropped and the label is just `NOW 68%`. The tagline is one full-width line again and elides if it is long. "Following the light" and held states no longer repeat the lux (a hold says "Screen at N%" or "Reading the room"). A daemon start keeps the last reading in the state file, so " · N LX" does not blink out while the first sample is still in flight.
+- **Version on hover.** Hovering the top row (big icon, heading, tagline, switch) fades in a small, dimmed `v2.17.0` next to the heading, in 140 ms with the same ease as the stock Reminder / Idle / Screen recorder indicators. It fades out after a 120 ms delay, and does not move the layout. The number comes from `manifest.json`.
+- **Settled manual-change log.** A brightness-key hold, the stock slider or `brightnessctl`, and a keyboard-light key press, are one line in the quiet default log and in the debug log, 1.5 s after the last step: `event`, `what` (screen or keyboard), `from`, `to`, `offset` (screen), `lux`, `mode`. Auto still does not undo your keyboard level.
+- Proof: `tests/test_hero_lines.py`, `tests/test_manual_change.py`, `tests/test_lux_hold_on_start.py`. Offscreen software render of the popup with a 3-digit, a 1-digit decimal and a 5-digit reading (no gap after the dot), without lux (off), a long full-width tagline, and the version hidden and shown.
+
 ## 2.16.6
 
 The log is quiet by default. A debug log still has the detailed history when you want it.

@@ -1,4 +1,4 @@
-# Auto Brightness for Omarchy
+# Omarchy Auto Brightness
 
 Screen brightness and keyboard backlight follow the laptop's **built-in ambient
 light sensors** (Linux iio `als` devices). No camera, no habit learning, no sudo.
@@ -47,7 +47,7 @@ Changes per version: [CHANGELOG.md](CHANGELOG.md).
 - **Low battery:** only matters with `kbdMaxLevel` 2. On battery below 15 % (`kbdLowBatteryPercent`, 0 = off) auto then sets the keyboard backlight to level 1 at most, and lowers its own level 2 to 1. A key press to 2 still sticks; the charger lifts the cap. The battery is read from `/sys/class/power_supply` every 10 s (peripheral batteries are ignored). 15 % because Omarchy has no percentage-based power saver: it switches power profiles on plugging in or unplugging, and only warns at 10 %.
 - Keeps adjusting on the lock screen. Holds only while the lid is closed, the screen is blanked (DPMS off), or a walk-away lock has dimmed it (any tool that creates `$XDG_RUNTIME_DIR/omarchy-walk-away.dimmed`; none ships with this plugin).
 - Writes through logind's SetBrightness (D-Bus, `brightnessctl` as fallback), so the user service needs no root.
-- **Log:** by default only errors, sensor faults (a quarantine or a stuck-zero episode) and state changes (start, stop, mode) go to `~/.local/state/omarchy-auto-brightness/decisions.jsonl`. Light readings are not stored: they show when you are at the laptop and when the lights are on. `omarchy-auto-brightness debug-log on` turns on the detailed log (every decision, including lux, heartbeats and fades). `debug-log off` goes back. The file is capped at 1 MB either way, with one older copy.
+- **Log:** by default only errors, sensor faults (a quarantine or a stuck-zero episode) and state changes (start, stop, mode, and a settled manual brightness change) go to `~/.local/state/omarchy-auto-brightness/decisions.jsonl`. A key hold or slider drag is one line, 1.5 s after the last step, with the old and new level, the offset and the lux; keyboard key presses are logged the same way. Light readings are not stored: they show when you are at the laptop and when the lights are on. `omarchy-auto-brightness debug-log on` turns on the detailed log (every decision, including lux, heartbeats and fades). `debug-log off` goes back. The file is capped at 1 MB either way, with one older copy.
 - The service gets 64 MB of RAM and no swap; past that the kernel kills it and systemd restarts it.
 
 ## Hardware
@@ -86,26 +86,34 @@ every write falls back to `brightnessctl`.
 
 Then add `{ "id": "timon.auto-brightness" }` to the bar in `~/.config/omarchy/shell.json`. Right-click: on/off. No hover tooltip on the icon (like the stock bar icons); the details are in the popup.
 Click: a popup laid out like Omarchy's Bluetooth popup (same 380 px width).
-- **Header:** the on/off switch and a status line (`HeroLines.js`). A state
-  that changes what the screen does shows one fixed line (turned off, lid
-  closed, dimming/brightening to N %, holding for video, min = max "Always
-  full blast" / "Locked at N %"). Otherwise up to four lines cycle every 2.8 s
-  like the stock Bluetooth and Tailscale popups: the live lux, the screen
-  level or your key offset, the keyboard backlight, and one fun fact about the
-  room (sunlight, pitch black). Internal holds (blanked screen, walk-away
-  flag, no reading yet) and sensor glitch handling never show; the popup then
-  shows plain facts ("Room at N lx", "Screen at N%"). Full table:
+- **Header:** the on/off switch and a status line (`HeroLines.js`). The tagline
+  is one full-width line and elides if it is long. Hovering the top row
+  (icon, heading, tagline, switch) fades in a small dimmed `v` + version next
+  to the heading, from `manifest.json`. A state that changes what the screen
+  does shows one fixed line (turned off, lid closed, dimming/brightening to
+  N %, holding for video, min = max "Always full blast" / "Locked at N %").
+  Otherwise up to four lines cycle every 2.8 s like the stock Bluetooth and
+  Tailscale popups: following the light, the screen level or your key offset,
+  the keyboard backlight, and one fun fact about the room (sunlight, pitch
+  black). Internal holds (blanked screen, walk-away flag, no reading yet)
+  and sensor glitch handling never show; the popup then shows a plain fact
+  ("Screen at N%", or "Reading the room"). Full table:
   `python3 tests/test_hero_lines.py`.
-- **Screen:** min and max sliders. The value and the screen follow the drag
-  live (the daemon follows a min/max change with 0.15 s fades for 2 s).
+- **Screen:** the section header shows `NOW 68% · 270 LX` on the right (live
+  `luxNow`, one flush-right string with tabular digits so same-length
+  numbers do not wobble; the line may shift when the digit count changes).
+  When there is no reading (service not running, turned off, or the lid is
+  closed) it is just `NOW 68%`. Min and max sliders; the value and the
+  screen follow the drag live (the daemon follows a min/max change with
+  0.15 s fades for 2 s).
 - **Keyboard backlight** (only on laptops that have one): one row with a
   switch, "Turns on automatically in the dark", for whether auto also drives
   it. The hardware key keeps working. There is no section title above it:
   a single row is deliberate, so this differs from the design rule that
   every section has a PanelSectionHeader.
 
-The lux in the popup is the live reading (`luxNow`: this sample, with the
-glitch rules but without the 4 s median). The screen still follows the
+The lux next to the screen level is the live reading (`luxNow`: this sample, with
+the glitch rules but without the 4 s median). The screen still follows the
 smoothed value (`lux`). While the popup is open it re-reads the state file
 on every change and touches `$XDG_RUNTIME_DIR/omarchy-auto-brightness.watch`,
 so the daemon knows the popup is open; the sensor is still read once a second. Closed, the popup reads the state file every 10 s.

@@ -123,12 +123,35 @@ DEFAULTS = {
     "logMaxBytes": 1000000,  # 2.8.0: decision log size cap (one rotated copy kept)
     "debugLog": False,       # 2.16.6: off = errors, sensor faults and state changes only;
                              # on = every decision (lux, heartbeats, fades) as before
+    "manualSettleSeconds": 1.5,  # 2.17.0: one log line after a key hold / slider drag settles
     "previewSeconds": 2.0,       # 2.12.0: after a min/max change, follow it at once this long...
     "previewFadeSeconds": 0.15,  # ...with fades this short (slider drag in the popup)
 }
 MAX_LUX = 60000
 STALE_SECONDS = 30  # a state file older than this was left by a daemon that is not running
-VERSION = "2.16.6"
+PLUGIN_ID = "timon.auto-brightness"
+
+
+def read_version():
+    """2.17.0: version is manifest.json, not a second copy in this file."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [
+        os.path.join(here, "..", "manifest.json"),
+        os.path.join(os.environ.get("XDG_CONFIG_HOME", HOME + "/.config"),
+                     "omarchy", "plugins", PLUGIN_ID, "manifest.json"),
+    ]
+    for path in candidates:
+        try:
+            with open(path) as f:
+                v = json.load(f).get("version")
+            if v:
+                return str(v)
+        except (OSError, ValueError):
+            pass
+    return "0.0.0"
+
+
+VERSION = read_version()
 
 
 def load_conf():
@@ -879,8 +902,75 @@ def write_state(d):
     os.replace(tmp, STATE)
 
 
+def seed_live_from_state(filt, path=None, now=None):
+    """2.17.0: carry the last shown lux across a daemon start. The first
+    loop passes have no sample yet (the background read is still in
+    flight), and writing luxNow=None made the popup drop " · N LX"
+    while the service was running. Hide only when the previous file is
+    stale, or the service was off, stopped or the lid was closed."""
+    path = STATE if path is None else path
+    now = time.time() if now is None else now
+    try:
+        with open(path) as f:
+            s = json.load(f)
+    except (OSError, ValueError):
+        return False
+    ts = s.get("ts")
+    if ts is not None and now - ts > STALE_SECONDS:
+        return False
+    if s.get("mode") in ("off", "lid closed", "not running"):
+        return False
+    live = s.get("luxNow")
+    if live is None:
+        live = s.get("lux")
+    if live is None:
+        return False
+    filt.live = live
+    return True
+
+
 def log(*a):
     print(*a, flush=True)
+
+
+class ManualSettler:
+    """2.17.0: one log line per settled manual change (screen or keyboard).
+    A key hold or slider drag is one gesture: `from` is the value before it
+    started, `to` updates until the level has been still for `seconds`."""
+
+    def __init__(self, seconds=1.5):
+        self.seconds = seconds
+        self.pending = None
+
+    def note(self, t, what, frm, to, lux, mode, offset=None):
+        p = self.pending
+        if p and p["what"] == what:
+            p["to"], p["lux"], p["mode"], p["t"] = to, lux, mode, t
+            if what == "screen" and offset is not None:
+                p["offset"] = offset
+            return
+        rec = {"what": what, "from": frm, "to": to, "lux": lux, "mode": mode, "t": t}
+        if what == "screen":
+            rec["offset"] = 0.0 if offset is None else offset
+        self.pending = rec
+
+    def due(self, t, force=False):
+        p = self.pending
+        if not p or (not force and t - p["t"] < self.seconds):
+            return None
+        self.pending = None
+        lux = p["lux"]
+        rec = {
+            "event": "manual change",
+            "what": p["what"],
+            "from": int(p["from"]) if p["what"] == "keyboard" else round(p["from"], 1),
+            "to": int(p["to"]) if p["what"] == "keyboard" else round(p["to"], 1),
+            "lux": None if lux is None else round(lux, 1),
+            "mode": p["mode"],
+        }
+        if p["what"] == "screen":
+            rec["offset"] = round(p.get("offset") or 0.0, 1)
+        return rec
 
 
 def default_log_event(msg):
@@ -1066,6 +1156,7 @@ def run():
     c = load_conf()
     ctl = Controller(c)
     filt = SensorFilter(c["sensorMedianSeconds"], c)
+    seed_live_from_state(filt)
     dlog = DecisionLog(DLOG, c["logMaxBytes"])
     trigger = "start"
     dlog.write(event="start", version=VERSION, sensor=os.path.basename(os.path.dirname(sens[0])))
@@ -1075,9 +1166,21 @@ def run():
     held = False
     conf_mtime = None
     last_set = None          # raw we last wrote
+    last_kbd = None          # 2.17.0: last keyboard level we wrote or already logged
+    settler = ManualSettler(c["manualSettleSeconds"])
     was_closed = False
     last_wall, last_mono = time.time(), time.monotonic()
     reason = ""
+
+    def write_manual(rec):
+        dlog.write(**rec)
+        log(f"manual change {rec['what']} {rec['from']} -> {rec['to']}")
+
+    def flush_manual(t, force=False):
+        rec = settler.due(t, force=force)
+        if rec:
+            write_manual(rec)
+        return rec
     # 2.16.0: the sensor is read in the background at most every
     # sampleSeconds; the loop itself still runs at 60 Hz while fading, for
     # smooth brightness writes
@@ -1105,6 +1208,7 @@ def run():
                     ctl.preview_until = t + c["previewSeconds"]  # 2.12.0: slider drag, show it live
                 ctl.c = c
                 filt.c = c
+                settler.seconds = c["manualSettleSeconds"]
             # resume detection: wall clock jumped further than the monotonic one
             wall = time.time()
             if (wall - last_wall) - (t - last_mono) > 20:
@@ -1177,7 +1281,12 @@ def run():
                 # which faded Omarchy's 1 % steps back); we compare against the
                 # exact raw value we wrote, so our own writes never count
                 if last_set is not None and abs(cur - last_set) >= max(2, bl.max * 0.005):
-                    ctl.manual(t, cur / bl.max * 100, datetime.date.today().isoformat())
+                    to_pct = cur / bl.max * 100
+                    ctl.manual(t, to_pct, datetime.date.today().isoformat())
+                    if settler.pending and settler.pending["what"] != "screen":
+                        flush_manual(t, force=True)
+                    settler.note(t, "screen", last_set / bl.max * 100, to_pct,
+                                 ctl.stable, reason, offset=ctl.offset)
                 no_dim = fullscreen_video()
                 tg = ctl.target()
                 video_hold = bool(no_dim and tg is not None and tg < cur / bl.max * 100 - 1)
@@ -1218,19 +1327,40 @@ def run():
                                 log(f"lux={ctl.stable:.1f} keyboard -> {want}{why}")
                             msgs.append(f"keyboard -> {want}{why}")
                             ctl.kbd_want = want
+                            last_kbd = want
+                if kbd:
+                    # 2.17.0: a key press (or firmware idle-off) changes the
+                    # level without telling us. Log it once it settles; never
+                    # write the level back — auto still only acts on its own
+                    # transitions.
+                    cur_k = kbd.get()
+                    if last_kbd is None:
+                        last_kbd = cur_k
+                    elif cur_k != last_kbd:
+                        if settler.pending and settler.pending["what"] != "keyboard":
+                            flush_manual(t, force=True)
+                        settler.note(t, "keyboard", last_kbd, cur_k, ctl.stable, reason)
+                        last_kbd = cur_k
                 for et, msg in ctl.events:
+                    # Per-step "manual change to N%" is folded into the settled
+                    # record; keep part-way-dim notes in the debug log.
+                    if msg.startswith("manual change"):
+                        continue
                     if c["debugLog"] or default_log_event(msg):
                         log(msg)
                     msgs.append(msg)
                 ctl.events.clear()
             else:
                 last_set = None
+                last_kbd = None
                 ctl.ramp = None
+                flush_manual(t, force=True)
             if reason != dlog.last_reason:
                 msgs.append(f"mode {dlog.last_reason} -> {reason}")
                 dlog.last_reason = reason
             debug = c["debugLog"]
-            kept = [m for m in msgs if debug or default_log_event(m)]
+            kept = [m for m in msgs if (debug or default_log_event(m)) and not m.startswith("manual change")]
+            flush_manual(t)
             if kept or (debug and t - dlog.last_beat >= 60):
                 event = "; ".join(kept) if kept else "heartbeat"
                 if debug:
@@ -1270,6 +1400,7 @@ def run():
             # keys stay live; the sensor itself is still read at most 1 Hz.
             time.sleep(1 / 60 if busy else 0.25)
     finally:
+        flush_manual(time.monotonic(), force=True)
         dlog.write(event="stop", version=VERSION)
 
 
